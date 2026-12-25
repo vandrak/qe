@@ -1,0 +1,52 @@
+name: verify-qe-issue2
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Compiler & CPU info
+        run: |
+          gcc --version | head -n 1
+          lscpu | grep -E "Model name|Flags" | head -n 3
+      - name: 1) Unpatched alderlake -mno-avxvnniint8 MUST fail link with qe_gemv_q8_0_flat_i8
+        run: |
+          git checkout HEAD~1
+          make clean
+          set +e
+          make ARCH='-march=alderlake -mno-avxvnniint8' -j"$(nproc)" bin/bench_walk > /tmp/unpatched.log 2>&1
+          RC=$?
+          set -e
+          tail -n 20 /tmp/unpatched.log
+          echo "UNPATCHED_RC=$RC"
+          test $RC -ne 0
+          grep -q "qe_gemv_q8_0_flat_i8" /tmp/unpatched.log
+          nm -u src/forward.o | grep -q "qe_gemv_q8_0_flat_i8"
+          ! nm -g --defined-only src/kern.o | grep -q "qe_gemv_q8_0_flat_i8"
+          echo "PASS 1: reproduced undefined reference on alderlake -mno-avxvnniint8"
+      - name: 2) Patched alderlake -mno-avxvnniint8 MUST link cleanly with symbol absent
+        run: |
+          git checkout -
+          make clean
+          make ARCH='-march=alderlake -mno-avxvnniint8' -j"$(nproc)" bin/bench_walk
+          ! nm -u src/forward.o | grep -q "qe_gemv_q8_0_flat_i8"
+          ! nm -g --defined-only src/kern.o | grep -q "qe_gemv_q8_0_flat_i8"
+          echo "PASS 2: patched alderlake -mno-avxvnniint8 linked cleanly"
+      - name: 3) Patched alderlake -mavxvnniint8 MUST link cleanly with U in forward.o and T in kern.o
+        run: |
+          make clean
+          make ARCH='-march=alderlake -mavxvnniint8' -j"$(nproc)" bin/bench_walk
+          nm -u src/forward.o | grep -q "qe_gemv_q8_0_flat_i8"
+          nm -g --defined-only src/kern.o | grep -q "qe_gemv_q8_0_flat_i8"
+          echo "PASS 3: patched alderlake -mavxvnniint8 linked cleanly (U+T present)"
+      - name: 4) Patched haswell MUST link cleanly with symbol absent
+        run: |
+          make clean
+          make ARCH='-march=haswell' -j"$(nproc)" bin/bench_walk
+          ! nm -u src/forward.o | grep -q "qe_gemv_q8_0_flat_i8"
+          ! nm -g --defined-only src/kern.o | grep -q "qe_gemv_q8_0_flat_i8"
+          echo "PASS 4: patched haswell linked cleanly"
